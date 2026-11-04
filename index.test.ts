@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
+  CustomEditor,
+  getSelectListTheme,
   initTheme,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
   type ExtensionHandler,
+  type ExtensionUIContext,
   type InputEvent,
   type InputEventResult,
   type RegisteredCommand,
@@ -28,6 +31,15 @@ function isolatedHistory(t: TestContext): string {
     rmSync(dir, { recursive: true, force: true });
   });
   return join(dir, "shared-prompt-history.jsonl");
+}
+
+type Factory = NonNullable<Parameters<ExtensionUIContext["setEditorComponent"]>[0]>;
+function editorFactories() {
+  let factory: Factory | undefined;
+  return {
+    getEditorComponent: () => factory,
+    setEditorComponent: (next: typeof factory) => { factory = next; },
+  };
 }
 
 function captureExtension() {
@@ -70,7 +82,8 @@ test("new snapshots include earlier sessions' prompts, but old snapshots do not 
 
 test("fuzzy-searches the captured snapshot case-insensitively, newest first on ties", () => {
   const snapshot = ["First fix", "unrelated", "Second FIX"];
-  assert.deepEqual(searchHistory(snapshot, "fix"), ["Second FIX", "First fix"]);
+  assert.deepEqual(searchHistory(snapshot, "fix"), ["First fix", "Second FIX"]);
+  assert.deepEqual(searchHistory(["older FIX", "newer fix"], "fix"), ["newer fix", "older FIX"]);
   assert.deepEqual(searchHistory(snapshot, ""), [...snapshot].reverse());
   assert.deepEqual(searchHistory(snapshot, "missing"), []);
   assert.deepEqual(searchHistory(snapshot, "unrltd"), ["unrelated"]);
@@ -88,7 +101,7 @@ test("picker heading follows the supplied live theme and fits resized widths wit
   const extension = captureExtension();
   await extension.start({ type: "session_start", reason: "startup" }, {
     mode: "tui",
-    ui: { setEditorComponent: () => assert.fail("shared history must not own the editor") },
+    ui: editorFactories(),
   } as unknown as ExtensionContext);
 
   let accent = "\x1b[31m";
@@ -125,22 +138,33 @@ test("picker heading follows the supplied live theme and fits resized widths wit
   assert.equal(restored, older);
 });
 
-test("session starts capture history without owning, seeding, or changing the editor", async (t) => {
+test("each start seeds a fixed shared snapshot into the preceding editor without changing its draft", async (t) => {
   const path = isolatedHistory(t);
   appendPrompt(path, "shared-only startup entry");
-  const extension = captureExtension();
-  const forbidden = () => assert.fail("shared history must not own or seed the editor");
-  const ctx = {
-    mode: "tui",
-    ui: {
-      setEditorComponent: forbidden,
-      getEditorComponent: forbidden,
-      setEditorText: forbidden,
-      pasteToEditor: forbidden,
-    },
-  } as unknown as ExtensionContext;
+  initTheme("dark", false);
+  const tui = { requestRender() {} } as TUI;
+  const theme = { borderColor: (text: string) => text, selectList: getSelectListTheme() };
+  const bindings = getKeybindings() as Parameters<Factory>[2];
   for (const reason of ["startup", "new", "resume", "fork", "reload"] as const) {
+    const extension = captureExtension(); // Pi reloads the runtime on replacement.
+    const ui = editorFactories();
+    const base = new CustomEditor(tui, theme, bindings);
+    base.setText("unfinished draft");
+    ui.setEditorComponent(() => base);
+    const ctx = { mode: "tui", ui } as unknown as ExtensionContext;
+    const snapshot = readHistory(path);
     await extension.start({ type: "session_start", reason }, ctx);
+    appendPrompt(path, `after-${reason}`);
+    const editor = ui.getEditorComponent()!(tui, theme, bindings) as CustomEditor;
+    assert.equal(editor, base, "must reuse the preceding editor");
+    assert.equal(editor.getText(), "unfinished draft");
+    editor.setText("");
+    for (const expected of [...snapshot].reverse()) {
+      editor.handleInput("\x1b[A");
+      assert.equal(editor.getText(), expected, reason);
+    }
+    editor.handleInput("\x1b[A");
+    assert.equal(editor.getText(), snapshot[0], "post-start append is not part of this snapshot");
   }
 });
 
@@ -158,8 +182,7 @@ test("history restores full text from a fixed snapshot; a subsequent start captu
   const ctx = {
     mode: "tui",
     ui: {
-      setEditorComponent: forbidden,
-      getEditorComponent: forbidden,
+      ...editorFactories(),
       pasteToEditor: forbidden,
       setEditorText: (text: string) => { restored.push(text); },
       async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
@@ -199,8 +222,7 @@ test("cancel leaves the draft alone and empty history notifies without opening a
   const ctx = {
     mode: "tui",
     ui: {
-      setEditorComponent: forbidden,
-      getEditorComponent: forbidden,
+      ...editorFactories(),
       setEditorText: forbidden,
       pasteToEditor: forbidden,
       notify: (message: string, level?: string) => { notifications.push([message, level]); },

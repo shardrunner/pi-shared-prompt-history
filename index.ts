@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir, getSelectListTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, getAgentDir, getSelectListTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Component, type Focusable, fuzzyFilter, Input, type KeybindingsManager, SelectList, truncateToWidth } from "@earendil-works/pi-tui";
 
 const HISTORY_LIMIT = 100;
@@ -85,8 +85,16 @@ export default function (pi: ExtensionAPI): void {
   let currentSnapshot: string[] = [];
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    // Capture once for /history; an open session keeps its own snapshot.
-    currentSnapshot = readHistory(historyPath());
+    // One fixed snapshot for both Up/Down and /history until the next start.
+    const snapshot = readHistory(historyPath());
+    currentSnapshot = snapshot;
+    const previous = ctx.ui.getEditorComponent();
+    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+      const editor = previous?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings);
+      if (!editor.addToHistory) throw new Error("Shared prompt history requires an editor with addToHistory().");
+      for (const prompt of snapshot) editor.addToHistory(prompt);
+      return editor;
+    });
   });
 
   pi.registerCommand("history", {

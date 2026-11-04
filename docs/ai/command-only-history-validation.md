@@ -7,6 +7,10 @@ read_when:
 
 # Command-only shared history validation
 
+> Historical: superseded by `shared-snapshot-editor.md` for Pi 1.5.0. Shared
+> snapshots now seed Up/Down history through generic editor-factory composition.
+> The older implementation and results below are retained as historical evidence.
+
 The implementation and live TUI results below were recorded for shared history
 `42756c8` and modal `cc3c66b` (whose production code matched `5deffd3`). Later modal
 simplifications are separate changes; the original test counts and live results
